@@ -5060,9 +5060,6 @@ nohup ~/.local/bin/opencode-widget >/dev/null 2>&1 &
 
 # encerrar
 pkill -f opencode-widget
-
-# ver logs (se iniciado com redirecionamento)
-journalctl --user -n 50 2>/dev/null || true
 ```
 
 Pontos de personalização no topo do script:
