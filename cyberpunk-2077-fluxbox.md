@@ -107,7 +107,8 @@ em Night City:
 │   │   ├── cyber-radio-widget          # Widget de rádio synthwave
 │   │   ├── cyber-widget                # Widget de desktop
 │   │   ├── cyber-sound                 # Toca sons de evento (ALSA/aplay)
-│   │   └── cyber-window-sounds         # Sons ao abrir janelas (xprop)
+│   │   ├── cyber-window-sounds         # Sons ao abrir janelas (xprop)
+│   │   └── opencode-widget             # Widget do OpenCode
 │   └── share/sounds/cyberpunk/
 │       ├── startup.wav                 # Som de inicialização
 │       ├── make_startup_sound.py       # Gerador do som de inicialização
@@ -118,7 +119,12 @@ em Night City:
 │       │   ├── track-02-arasaka-chrome.wav
 │       │   ├── track-03-afterlife.wav
 │       │   ├── track-04-blackwall-breach.wav
-│       │   └── track-05-badlands-drive.wav
+│       │   ├── track-05-badlands-drive.wav
+│       │   ├── track-06-jig-jig-street.wav
+│       │   ├── track-07-soulkiller.wav
+│       │   ├── track-08-ghost-town.wav
+│       │   ├── track-09-chooh2-overdrive.wav
+│       │   └── track-10-alt-cunningham.wav
 │       ├── window-open.wav             # Abrir janela comum
 │       ├── files-open.wav              # Abrir gerenciador de arquivos
 │       ├── terminal-open.wav           # Abrir kitty/xterm
@@ -610,6 +616,9 @@ command -v nm-applet >/dev/null 2>&1 && nm-applet &
 
 # Cyberpunk 2077 power widget (reiniciar / desligar)
 ( sleep 3; "${HOME}/.local/bin/cyber-power-widget" >/dev/null 2>&1 ) &
+
+# Cyberpunk 2077 OpenCode widget
+( sleep 4; "${HOME}/.local/bin/opencode-widget" >/dev/null 2>&1 ) &
 
 # Cyberpunk 2077 radio widget (rádio synthwave)
 ( sleep 5; "${HOME}/.local/bin/cyber-radio-widget" >/dev/null 2>&1 ) &
@@ -4543,7 +4552,7 @@ audio-volume-high -> /home/ronin/.icons/Cyberpunk/scalable/status/audio-volume-h
 
 ## 12. Widget OpenCode na área de trabalho
 
-Widget GTK3 fixado na área de trabalho (canto inferior esquerdo, acima do
+Widget GTK3 fixado na área de trabalho (canto inferior direito, acima do
 painel XFCE), no estilo Cyberpunk 2077, exibindo informações do OpenCode:
 
 - versão instalada (`opencode --version`);
@@ -5144,144 +5153,568 @@ quando um comando do shell termina com erro. O volume é embutido em cada WAV
 
 ````python
 #!/usr/bin/env python3
-"""Gera os sons de eventos do tema Cyberpunk 2077 (síntese pura em Python).
-
-Saída: WAV mono, 44.1 kHz, 16-bit, em ~/.local/share/sounds/cyberpunk/:
-  window-open.wav       abrir uma janela comum
-  files-open.wav        abrir o gerenciador de arquivos
-  terminal-open.wav     abrir kitty/xterm
-  shutdown.wav          desligar ou reiniciar o computador
-  error.wav             erro genérico
-  error-notfound.wav    comando não encontrado (exit 127)
-  error-perm.wav        permissão negada (exit 126)
-  error-interrupt.wav   interrupção (Ctrl-C, exit 130)
-
-Uso: python3 make_event_sounds.py
+# -*- coding: utf-8 -*-
 """
-import math
+Cyberpunk 2077 desktop widget para OpenCode (Fluxbox/X11).
+
+Mostra versão, status do serviço, sessões, mensagens, tokens,
+custo e a última sessão aberta no OpenCode.
+
+Arquivo: ~/.local/bin/opencode-widget
+Autostart: ~/.fluxbox/startup
+"""
+
+import fcntl
+import json
 import os
-import random
-import struct
-import wave
+import re
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+import urllib.parse
 
-SR = 44100
-TAU = 2.0 * math.pi
-random.seed(2077)
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+# ---------------------------------------------------------------- configuração
+APP_ID = "opencode-widget"
+LOCK_FILE = f"/tmp/{APP_ID}-{os.getuid()}.lock"
+DB_PATH = os.path.expanduser("~/.local/share/opencode/opencode.db")
+OPENCODE_BIN = os.path.expanduser("~/.opencode/bin/opencode")
+if not os.path.exists(OPENCODE_BIN):
+    OPENCODE_BIN = "opencode"
+
+MARGIN_X = 24  # distância da borda direita
+MARGIN_BOTTOM = 90  # acima do painel XFCE
+
+DATA_INTERVAL = 5    # segundos (banco local)
+NET_INTERVAL = 60    # segundos (versão/serviço)
+
+# Paleta Cyberpunk 2077
+YELLOW = "#fcee0a"
+CYAN = "#00f0ff"
+RED = "#ff003c"
+GREEN = "#00ff9f"
+DIM = "#5a6270"
+TEXT = "#c8d0dc"
+
+CSS = """
+window { background-color: transparent; }
+
+.panel {
+    background-color: rgba(5, 7, 10, 0.94);
+    border: 2px solid #fcee0a;
+    border-left: 5px solid #ff003c;
+}
+
+.header {
+    background-color: #fcee0a;
+    padding: 5px 10px 5px 8px;
+}
+.header .title {
+    color: #05070a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 13px;
+}
+.header .badge {
+    background-color: #05070a;
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 10px;
+    padding: 1px 7px;
+}
+
+.subheader {
+    background-color: #0d1117;
+    border-bottom: 1px solid #1f2530;
+    padding: 3px 10px;
+}
+.subheader .tag {
+    color: #00f0ff;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+.subheader .clock {
+    color: #fcee0a;
+    font-family: "Share Tech Mono";
+    font-size: 10px;
+}
+
+.body { padding: 8px 10px 6px 10px; }
+
+.logo-main {
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 21px;
+}
+.logo-glitch {
+    color: #ff003c;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 21px;
+}
+.logo-sub {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 8px;
+}
+
+.metric-label {
+    color: #00f0ff;
+    font-family: "Rajdhani";
+    font-weight: bold;
+    font-size: 12px;
+    min-width: 70px;
+}
+.metric-value {
+    color: #fcee0a;
+    font-family: "Share Tech Mono";
+    font-size: 10px;
+}
+
+.divider { margin: 4px 10px 2px 10px; }
+.line-accent { background-color: #fcee0a; min-height: 2px; }
+.line-dim { background-color: #232a35; min-height: 2px; }
+
+.section-title {
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: bold;
+    font-size: 9px;
+}
+.section-loc {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+.session-title {
+    color: #c8d0dc;
+    font-family: "Rajdhani";
+    font-weight: 600;
+    font-size: 12px;
+}
+.session-meta {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 8px;
+}
+
+.launch-btn {
+    background-color: #0d1117;
+    color: #fcee0a;
+    border: 1px solid #fcee0a;
+    border-radius: 0;
+    font-family: "Orbitron";
+    font-weight: bold;
+    font-size: 9px;
+    padding: 5px 8px;
+    margin-top: 4px;
+}
+.launch-btn:hover {
+    background-color: #fcee0a;
+    color: #05070a;
+}
+.launch-btn:active {
+    background-color: #ff003c;
+    color: #05070a;
+    border-color: #ff003c;
+}
+
+.footer {
+    background-color: #0d1117;
+    border-top: 1px solid #1f2530;
+    padding: 4px 10px 5px 10px;
+}
+.footer .left {
+    color: #00ff9f;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+.footer .right {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+"""
 
 
-def buf(dur):
-    return [0.0] * int(SR * dur)
+# ------------------------------------------------------------------- utilidades
+def markup(text, color=None):
+    text = GLib.markup_escape_text(text)
+    if color:
+        return f'<span foreground="{color}">{text}</span>'
+    return text
 
 
-def add(b, start, dur, gen, peak=1.0, attack=0.004, decay=5.0):
-    """Mistura uma camada com envelope de ataque rápido e decaimento."""
-    i0 = int(start * SR)
-    n = max(1, int(dur * SR))
-    for k in range(n):
-        i = i0 + k
-        if i >= len(b):
-            break
-        t = k / SR
-        u = k / n
-        env = 1.0
-        if attack:
-            env *= min(1.0, t / attack)
-        if decay:
-            env *= math.exp(-decay * u)
-        b[i] += peak * env * gen(t, u)
+def human(n):
+    n = float(n)
+    for unit in ("", "K", "M", "G", "T"):
+        if abs(n) < 1000:
+            return f"{n:.1f}{unit}" if unit else f"{n:.0f}"
+        n /= 1000.0
+    return f"{n:.1f}P"
 
 
-def sine(f, t):
-    return math.sin(TAU * f * t)
+def model_name(raw):
+    try:
+        data = json.loads(raw or "{}")
+        return data.get("id") or "?"
+    except (ValueError, TypeError):
+        return "?"
 
 
-def saw(f, t):
-    return 2.0 * ((f * t) % 1.0) - 1.0
+def read_stats():
+    """Lê o banco local do OpenCode (somente leitura)."""
+    stats = {"sessions": 0, "messages": 0, "tokens": 0, "cost": 0.0,
+             "last_title": "--", "last_model": "--", "ok": False}
+    if not os.path.exists(DB_PATH):
+        return stats
+    try:
+        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=1)
+        try:
+            stats["sessions"] = con.execute(
+                "select count(*) from session_v2").fetchone()[0]
+            stats["messages"] = con.execute(
+                "select count(*) from session_message").fetchone()[0]
+            tok, cost = con.execute(
+                "select coalesce(sum(tokens_input+tokens_output),0), "
+                "coalesce(sum(cost),0) from session_v2").fetchone()
+            stats["tokens"], stats["cost"] = tok, cost
+            row = con.execute(
+                "select title, model from session_v2 "
+                "order by time_updated desc limit 1").fetchone()
+            if row:
+                stats["last_title"] = (row[0] or "--")[:44]
+                stats["last_model"] = model_name(row[1])
+        finally:
+            con.close()
+        stats["ok"] = True
+    except sqlite3.Error:
+        pass
+    return stats
 
 
-def square(f, t):
-    return 1.0 if (f * t) % 1.0 < 0.5 else -1.0
+def query_service():
+    """Retorna (online, url) consultando 'opencode service status'."""
+    try:
+        out = subprocess.run(
+            [OPENCODE_BIN, "service", "status"],
+            capture_output=True, text=True, timeout=8,
+        ).stdout.strip()
+        m = re.search(r"https?://[^\s]+", out)
+        if not m:
+            return False, "--"
+        url = m.group(0)
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        with socket.create_connection((host, port), timeout=2):
+            return True, url
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False, "--"
 
 
-def noise(t=0.0, u=0.0):
-    return random.uniform(-1.0, 1.0)
+def query_version():
+    try:
+        out = subprocess.run(
+            [OPENCODE_BIN, "--version"],
+            capture_output=True, text=True, timeout=8,
+        ).stdout.strip()
+        return out.replace("opencode", "").strip() or "--"
+    except (OSError, subprocess.SubprocessError):
+        return "--"
 
 
-def write(name, b, peak):
-    m = max(1e-9, max(abs(v) for v in b))
-    g = peak / m
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
-    with wave.open(out, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(SR)
-        wf.writeframes(b"".join(
-            struct.pack("<h", int(max(-1.0, min(1.0, v * g)) * 32767)) for v in b
-        ))
-    print(out)
+# --------------------------------------------------------------------- widget
+class OpenCodeWidget:
+    def __init__(self):
+        self.version = "--"
+        self.service_online = False
+        self.service_url = "--"
+
+        self.win = Gtk.Window(title="OpenCode // Cyberpunk Widget")
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_skip_taskbar_hint(True)
+        self.win.set_skip_pager_hint(True)
+        self.win.set_keep_below(True)
+        self.win.set_accept_focus(False)
+        self.win.stick()
+        try:
+            self.win.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+        except Exception:
+            pass
+
+        screen = self.win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual and screen.is_composited():
+            self.win.set_visual(visual)
+            self.win.set_app_paintable(True)
+
+        self._load_css()
+        self._build()
+        self.win.connect("destroy", Gtk.main_quit)
+        self.win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.win.connect("button-press-event", self._on_click)
+        self._build_menu()
+
+    # ---------------------------------------------------------------- aparência
+    def _load_css(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode("utf-8"))
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    def _label(self, text="", cls=None, markup_text=None):
+        lbl = Gtk.Label()
+        if markup_text is not None:
+            lbl.set_markup(markup_text)
+        else:
+            lbl.set_text(text)
+        lbl.set_xalign(0)
+        if cls:
+            lbl.get_style_context().add_class(cls)
+        return lbl
+
+    def _build(self):
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel.get_style_context().add_class("panel")
+
+        # Cabeçalho amarelo
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header.get_style_context().add_class("header")
+        title = self._label("▚ OPENCODE", "title")
+        title.set_hexpand(True)
+        self.lbl_version = self._label("v--", "badge")
+        header.pack_start(title, True, True, 0)
+        header.pack_end(self.lbl_version, False, False, 0)
+        panel.pack_start(header, False, False, 0)
+
+        # Subcabeçalho com relógio
+        sub = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sub.get_style_context().add_class("subheader")
+        tag = self._label("NETRUNNER // CYBERDECK", "tag")
+        tag.set_hexpand(True)
+        self.lbl_clock = self._label("--:--:--", "clock")
+        sub.pack_start(tag, True, True, 0)
+        sub.pack_end(self.lbl_clock, False, False, 0)
+        panel.pack_start(sub, False, False, 0)
+
+        # Corpo
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        body.get_style_context().add_class("body")
+
+        # Logo com glitch (sombra vermelha deslocada)
+        logo_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        overlay = Gtk.Overlay()
+        shadow = self._label("OPENCODE", "logo-glitch")
+        shadow.set_margin_start(2)
+        shadow.set_margin_top(2)
+        front = self._label("OPENCODE", "logo-main")
+        overlay.add(shadow)
+        overlay.add_overlay(front)
+        logo_wrap.pack_start(overlay, False, False, 0)
+        logo_wrap.pack_start(
+            self._label("NIGHT CITY // DESKTOP FEED", "logo-sub"), False, False, 0
+        )
+        body.pack_start(logo_wrap, False, False, 0)
+
+        # Métricas
+        grid = Gtk.Grid(column_spacing=10, row_spacing=3)
+        self.lbl_service = self._label(cls="metric-value")
+        self.lbl_sessions = self._label(cls="metric-value")
+        self.lbl_messages = self._label(cls="metric-value")
+        self.lbl_tokens = self._label(cls="metric-value")
+        self.lbl_cost = self._label(cls="metric-value")
+        rows = [
+            ("SERVIÇO", self.lbl_service),
+            ("SESSÕES", self.lbl_sessions),
+            ("MENSAGENS", self.lbl_messages),
+            ("TOKENS", self.lbl_tokens),
+            ("CUSTO", self.lbl_cost),
+        ]
+        for i, (name, value) in enumerate(rows):
+            grid.attach(self._label(name, "metric-label"), 0, i, 1, 1)
+            grid.attach(value, 1, i, 1, 1)
+        body.pack_start(grid, False, False, 0)
+
+        # Divisor
+        divider = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        divider.get_style_context().add_class("divider")
+        accent = Gtk.Box()
+        accent.get_style_context().add_class("line-accent")
+        accent.set_size_request(42, 2)
+        rest = Gtk.Box()
+        rest.get_style_context().add_class("line-dim")
+        rest.set_hexpand(True)
+        divider.pack_start(accent, False, False, 0)
+        divider.pack_start(rest, True, True, 0)
+        body.pack_start(divider, False, False, 0)
+
+        # Última sessão
+        shead = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        stitle = self._label("ÚLTIMA SESSÃO", "section-title")
+        stitle.set_hexpand(True)
+        self.lbl_smodel = self._label("--", "section-loc")
+        shead.pack_start(stitle, True, True, 0)
+        shead.pack_end(self.lbl_smodel, False, False, 0)
+        body.pack_start(shead, False, False, 0)
+
+        self.lbl_last = self._label("--", "session-title")
+        self.lbl_last.set_line_wrap(False)
+        self.lbl_last.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
+        self.lbl_smeta = self._label("AGUARDANDO LINK...", "session-meta")
+        body.pack_start(self.lbl_last, False, False, 0)
+        body.pack_start(self.lbl_smeta, False, False, 0)
+
+        # Botão para abrir o OpenCode no kitty
+        self.btn_launch = Gtk.Button(label="▶  ABRIR OPENCODE NO KITTY")
+        self.btn_launch.get_style_context().add_class("launch-btn")
+        self.btn_launch.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_launch.set_tooltip_text("Inicia o OpenCode em uma janela do kitty")
+        self.btn_launch.connect("clicked", self._launch_opencode)
+        body.pack_start(self.btn_launch, False, False, 0)
+
+        panel.pack_start(body, False, False, 0)
+
+        # Rodapé
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer.get_style_context().add_class("footer")
+        self.lbl_footer = self._label("● NETRUNNER ONLINE", "left")
+        self.lbl_footer.set_hexpand(True)
+        right = self._label("2077 // X11", "right")
+        footer.pack_start(self.lbl_footer, True, True, 0)
+        footer.pack_end(right, False, False, 0)
+        panel.pack_start(footer, False, False, 0)
+
+        self.win.add(panel)
+
+    # -------------------------------------------------------------------- menu
+    def _build_menu(self):
+        self.menu = Gtk.Menu()
+        item_refresh = Gtk.MenuItem(label="Atualizar dados")
+        item_refresh.connect("activate", lambda *_: self._refresh_net_async())
+        item_quit = Gtk.MenuItem(label="Sair")
+        item_quit.connect("activate", lambda *_: Gtk.main_quit())
+        self.menu.append(item_refresh)
+        self.menu.append(Gtk.SeparatorMenuItem())
+        self.menu.append(item_quit)
+        self.menu.show_all()
+
+    def _on_click(self, _widget, event):
+        if event.button == 3:
+            self.menu.popup_at_pointer(event)
+        return False
+
+    # ---------------------------------------------------------------- ações
+    def _launch_opencode(self, *_):
+        """Abre o OpenCode em uma janela do kitty."""
+        try:
+            subprocess.Popen(
+                ["kitty", "--title", "OPENCODE // NIGHT CITY", OPENCODE_BIN],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------- dados
+    def _tick_clock(self):
+        self.lbl_clock.set_text(time.strftime("%H:%M:%S"))
+        return True
+
+    def _tick_data(self):
+        s = read_stats()
+        if s["ok"]:
+            self.lbl_sessions.set_markup(markup(str(s["sessions"]), YELLOW))
+            self.lbl_messages.set_markup(markup(str(s["messages"]), YELLOW))
+            self.lbl_tokens.set_markup(markup(human(s["tokens"]), YELLOW))
+            self.lbl_cost.set_markup(
+                markup(f"US$ {s['cost']:.2f}", RED if s["cost"] else DIM)
+            )
+            self.lbl_last.set_markup(markup(s["last_title"], TEXT))
+            self.lbl_smodel.set_markup(markup(s["last_model"], CYAN))
+        else:
+            self.lbl_last.set_markup(markup("SEM LINK // [BANCO INDISPONÍVEL]", RED))
+        self._apply_service()
+        return True
+
+    def _apply_service(self):
+        if self.service_online:
+            self.lbl_service.set_markup(markup("● ONLINE", GREEN))
+            self.lbl_footer.set_markup(markup("● NETRUNNER ONLINE", GREEN))
+            self.lbl_smeta.set_markup(markup(self.service_url, DIM))
+        else:
+            self.lbl_service.set_markup(markup("○ OFFLINE", RED))
+            self.lbl_footer.set_markup(markup("○ NETRUNNER OFFLINE", RED))
+            self.lbl_smeta.set_markup(markup("SERVIÇO INDISPONÍVEL", DIM))
+
+    def _refresh_net_async(self):
+        threading.Thread(target=self._refresh_net, daemon=True).start()
+
+    def _refresh_net(self):
+        version = query_version()
+        online, url = query_service()
+        GLib.idle_add(self._apply_net, version, online, url)
+
+    def _apply_net(self, version, online, url):
+        self.version = version
+        self.service_online = online
+        self.service_url = url
+        self.lbl_version.set_text(f"v{version}" if version != "--" else "v--")
+        self._apply_service()
+        return False
+
+    # -------------------------------------------------------------- posição
+    def _place(self):
+        screen = self.win.get_screen()
+        geo = screen.get_monitor_geometry(screen.get_primary_monitor())
+        _w, h = self.win.get_size()
+        self.win.move(
+            geo.x + geo.width - _w - MARGIN_X,
+            geo.y + geo.height - h - MARGIN_BOTTOM,
+        )
+        return False
+
+    def run(self):
+        self.win.show_all()
+        GLib.idle_add(self._place)
+        self._tick_clock()
+        self._tick_data()
+        GLib.timeout_add_seconds(1, self._tick_clock)
+        GLib.timeout_add_seconds(DATA_INTERVAL, self._tick_data)
+        GLib.timeout_add_seconds(NET_INTERVAL, self._refresh_net_async)
+        self._refresh_net_async()
+        Gtk.main()
 
 
-# ---------------------------------------------------------------- abertura
-# Janela comum: blip neon ascendente.
-b = buf(0.18)
-add(b, 0.0, 0.18, lambda t, u: sine(880 + 660 * u, t) + 0.25 * saw(1760 + 880 * u, t),
-    peak=0.5, decay=5)
-add(b, 0.0, 0.012, noise, peak=0.2, decay=1)
-write("window-open.wav", b, 0.35)
+def main():
+    lock = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0  # já existe uma instância rodando
+    app = OpenCodeWidget()
+    app.run()
+    return 0
 
-# Gerenciador de arquivos: sequência de dados em três bipes.
-b = buf(0.26)
-add(b, 0.00, 0.07, lambda t, u: square(660, t), peak=0.35, decay=4)
-add(b, 0.06, 0.08, lambda t, u: square(880, t), peak=0.35, decay=4)
-add(b, 0.13, 0.12, lambda t, u: sine(1320, t) + 0.2 * noise(t), peak=0.30, decay=5)
-write("files-open.wav", b, 0.35)
 
-# Terminal: chirp digital descendente.
-b = buf(0.16)
-add(b, 0.0, 0.16, lambda t, u: square(1200 - 700 * u, t) + 0.2 * noise(t),
-    peak=0.35, decay=6)
-write("terminal-open.wav", b, 0.33)
-
-# ------------------------------------------------------------------ erros
-# Genérico: buzz grave com tremolo e estalo de ruído.
-b = buf(0.42)
-add(b, 0.0, 0.42,
-    lambda t, u: saw(220 - 130 * u, t) * (0.6 + 0.4 * math.sin(TAU * 18 * t)),
-    peak=0.5, decay=3)
-add(b, 0.0, 0.05, noise, peak=0.25, decay=2)
-write("error.wav", b, 0.60)
-
-# Comando não encontrado: duas notas descendentes.
-b = buf(0.34)
-add(b, 0.00, 0.12, lambda t, u: square(440, t), peak=0.4, decay=3)
-add(b, 0.12, 0.20, lambda t, u: square(330 - 60 * u, t), peak=0.4, decay=4)
-write("error-notfound.wav", b, 0.55)
-
-# Permissão negada: buzz duplo e áspero.
-b = buf(0.30)
-for start in (0.0, 0.12):
-    add(b, start, 0.09, lambda t, u: square(180, t) + 0.5 * square(185, t),
-        peak=0.4, decay=2)
-write("error-perm.wav", b, 0.55)
-
-# Interrupção (Ctrl-C): clique grave curto.
-b = buf(0.12)
-add(b, 0.0, 0.12, lambda t, u: sine(320 - 240 * u, t) + 0.3 * noise(t),
-    peak=0.5, decay=7)
-write("error-interrupt.wav", b, 0.45)
-
-# ------------------------------------------------------------------ energia
-# Desligamento: sweep descendente, drone grave e glitches finais.
-b = buf(1.6)
-add(b, 0.0, 1.6,
-    lambda t, u: sine(660 * (1 - 0.75 * u), t) + 0.3 * saw(330 * (1 - 0.7 * u), t),
-    peak=0.35, decay=1.2)
-add(b, 0.0, 1.4, lambda t, u: sine(55, t) * (1 - u), peak=0.30, decay=0.8)
-for n in range(6):
-    add(b, 1.0 + n * 0.08, 0.05, lambda t, u: square(500 - 300 * u, t),
-        peak=0.15, decay=3)
-add(b, 1.45, 0.12, noise, peak=0.15, decay=2)
-write("shutdown.wav", b, 0.50)
+if __name__ == "__main__":
+    raise SystemExit(main())
 ````
 
 ### 13.2 cyber-sound (tocador com fila)
@@ -5402,7 +5835,7 @@ playlist clicável.
 - faixas WAV geradas localmente (sem internet e sem dependências externas);
 - play/pause, faixa anterior/próxima, parar e volume (ALSA `amixer`);
 - barra de progresso, tempo decorrido/total e equalizador animado;
-- playlist com as 5 faixas e destaque da faixa atual;
+- playlist com as 10 faixas e destaque da faixa atual;
 - clique direito abre menu (reproduzir, avançar, parar, sair);
 - arraste o cabeçalho para mover o widget.
 
@@ -5701,6 +6134,16 @@ TRACKS = [
      [(0, "min"), (1, "maj"), (0, "min"), (8, "maj")], 16, 1, 44, True),
     ("track-05-badlands-drive.wav", 110, 48,  # C menor
      [(0, "min"), (8, "maj"), (10, "maj"), (5, "min")], 16, 0, 55, True),
+    ("track-06-jig-jig-street.wav", 112, 55,  # G menor
+     [(0, "min"), (5, "min"), (8, "maj"), (7, "maj")], 16, 0, 66, True),
+    ("track-07-soulkiller.wav", 96, 53,  # F menor
+     [(0, "min"), (3, "maj"), (8, "maj"), (10, "maj")], 16, 2, 77, True),
+    ("track-08-ghost-town.wav", 84, 51,  # D# menor
+     [(0, "min"), (8, "maj"), (5, "min"), (7, "maj")], 16, 2, 88, True),
+    ("track-09-chooh2-overdrive.wav", 124, 50,  # D menor
+     [(0, "min"), (10, "maj"), (8, "maj"), (5, "min")], 16, 1, 99, True),
+    ("track-10-alt-cunningham.wav", 130, 56,  # G# menor
+     [(0, "min"), (1, "maj"), (3, "maj"), (0, "min")], 16, 1, 111, True),
 ]
 
 
@@ -5770,6 +6213,11 @@ TRACKS = [
     ("AFTERLIFE", "THE GLEN // DARK SYNTH", "track-03-afterlife.wav"),
     ("BLACKWALL BREACH", "NET // CYBERPUNK", "track-04-blackwall-breach.wav"),
     ("BADLANDS DRIVE", "NOMAD // OUTRUN", "track-05-badlands-drive.wav"),
+    ("JIG JIG STREET", "KABUKI // GROOVE", "track-06-jig-jig-street.wav"),
+    ("SOULKILLER", "ARASAKA // DARKWAVE", "track-07-soulkiller.wav"),
+    ("GHOST TOWN", "PACIFICA // CHILLSYNTH", "track-08-ghost-town.wav"),
+    ("CHOOH2 OVERDRIVE", "HIGHWAY // OUTRUN", "track-09-chooh2-overdrive.wav"),
+    ("ALT CUNNINGHAM", "BLACKWALL // GLITCH", "track-10-alt-cunningham.wav"),
 ]
 
 # Paleta Cyberpunk 2077
@@ -6298,7 +6746,7 @@ class CyberRadio:
         pt = self._label("PLAYLIST", "section-title")
         pt.set_hexpand(True)
         phead.pack_start(pt, True, True, 0)
-        phead.pack_end(self._label("5 TRACKS", "section-num"), False, False, 0)
+        phead.pack_end(self._label(f"{len(TRACKS)} TRACKS", "section-num"), False, False, 0)
         body.pack_start(phead, False, False, 0)
 
         self.listbox = Gtk.ListBox()
