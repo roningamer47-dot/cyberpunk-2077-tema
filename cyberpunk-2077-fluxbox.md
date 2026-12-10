@@ -20,8 +20,8 @@ em Night City:
 - **Fundo de tela** gerado por script Python puro (`cyberpunk2077.png`).
 - **Som de inicialização** sintetizado por script Python (`startup.wav`).
 - **Sons de eventos** sintetizados em Python (`window-open.wav`,
-  `files-open.wav`, `terminal-open.wav`, `error*.wav`), tocados ao abrir
-  janelas e terminais e quando um comando falha.
+  `files-open.wav`, `terminal-open.wav`, `shutdown.wav`, `error*.wav`), tocados
+  ao abrir janelas e terminais, ao desligar a máquina e quando um comando falha.
 - **Menu de aplicativos** próprio (`cyber-menu`) e **widget de desktop**
   (`cyber-widget`) com CPU, RAM, bateria, clima e relógio.
 - **Widget de energia** (`cyber-power-widget`) com botões de **Reiniciar** e
@@ -111,6 +111,7 @@ em Night City:
 │       ├── window-open.wav             # Abrir janela comum
 │       ├── files-open.wav              # Abrir gerenciador de arquivos
 │       ├── terminal-open.wav           # Abrir kitty/xterm
+│       ├── shutdown.wav                # Desligar o computador
 │       ├── error.wav                   # Erro genérico
 │       ├── error-notfound.wav          # Comando não encontrado (127)
 │       ├── error-perm.wav              # Permissão negada (126)
@@ -2845,6 +2846,7 @@ MARGIN_Y = 24  # distância do topo
 # Comandos de energia (via systemd/logind + polkit da sessão).
 REBOOT_CMD = ["systemctl", "reboot"]
 POWEROFF_CMD = ["systemctl", "poweroff"]
+SOUND_CMD = os.path.expanduser("~/.local/bin/cyber-sound")
 
 # Paleta Cyberpunk 2077
 YELLOW = "#fcee0a"
@@ -3191,10 +3193,16 @@ class CyberPowerWidget:
         ConfirmDialog(
             "DESLIGAR O SISTEMA?",
             "A sessão será encerrada e a máquina será desligada.",
-            lambda: self._execute(POWEROFF_CMD),
+            lambda: self._execute(POWEROFF_CMD, "shutdown"),
         )
 
-    def _execute(self, cmd):
+    def _execute(self, cmd, sound=None):
+        # Toca o som do tema antes de desligar (síncrono: some junto com a sessão).
+        if sound:
+            try:
+                subprocess.run([SOUND_CMD, "--wait", sound], timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         error = _spawn(cmd)
         if error:
             ConfirmDialog("FALHA AO EXECUTAR", error, lambda: None)
@@ -4121,7 +4129,7 @@ Estes itens não são texto e não podem ser embutidos neste documento; ficam no
 |---|---|---|
 | Wallpaper | `~/.fluxbox/backgrounds/cyberpunk2077.png` | Rodar `python3 ~/.fluxbox/backgrounds/make_cyberpunk_wallpaper.py` |
 | Som de startup | `~/.local/share/sounds/cyberpunk/startup.wav` | Rodar `python3 ~/.local/share/sounds/cyberpunk/make_startup_sound.py` |
-| Sons de evento | `~/.local/share/sounds/cyberpunk/{window-open,files-open,terminal-open,error*}.wav` | Rodar `python3 ~/.local/share/sounds/cyberpunk/make_event_sounds.py` |
+| Sons de evento | `~/.local/share/sounds/cyberpunk/{window-open,files-open,terminal-open,shutdown,error*}.wav` | Rodar `python3 ~/.local/share/sounds/cyberpunk/make_event_sounds.py` |
 | Tema GTK | `~/.themes/materia-cyberpunk-neon/` | Tema Materia Cyberpunk Neon (GTK 2/3/4 + metacity/xfwm4) |
 | Ícones | `~/.icons/Cyberpunk/` | Tema de ícones "Cyberpunk" (Adrien5902) |
 | Cursor | `~/.icons/NEURODANCE-CURSOR/` | Tema NEURODANCE-CURSOR |
@@ -5110,6 +5118,7 @@ quando um comando do shell termina com erro. O volume é embutido em cada WAV
 | `window-open.wav` | abrir janela comum (`NORMAL`/`DIALOG`) | 0.35 |
 | `files-open.wav` | abrir pcmanfm/nautilus/dolphin/thunar/nemo | 0.35 |
 | `terminal-open.wav` | abrir kitty/xterm/alacritty/wezterm | 0.33 |
+| `shutdown.wav` | desligar o computador (widget de energia) | 0.50 |
 | `error.wav` | erro genérico | 0.60 |
 | `error-notfound.wav` | comando não encontrado (127) | 0.55 |
 | `error-perm.wav` | permissão negada (126) | 0.55 |
@@ -5127,6 +5136,7 @@ Saída: WAV mono, 44.1 kHz, 16-bit, em ~/.local/share/sounds/cyberpunk/:
   window-open.wav       abrir uma janela comum
   files-open.wav        abrir o gerenciador de arquivos
   terminal-open.wav     abrir kitty/xterm
+  shutdown.wav          desligar o computador
   error.wav             erro genérico
   error-notfound.wav    comando não encontrado (exit 127)
   error-perm.wav        permissão negada (exit 126)
@@ -5245,6 +5255,19 @@ b = buf(0.12)
 add(b, 0.0, 0.12, lambda t, u: sine(320 - 240 * u, t) + 0.3 * noise(t),
     peak=0.5, decay=7)
 write("error-interrupt.wav", b, 0.45)
+
+# ------------------------------------------------------------------ energia
+# Desligamento: sweep descendente, drone grave e glitches finais.
+b = buf(1.6)
+add(b, 0.0, 1.6,
+    lambda t, u: sine(660 * (1 - 0.75 * u), t) + 0.3 * saw(330 * (1 - 0.7 * u), t),
+    peak=0.35, decay=1.2)
+add(b, 0.0, 1.4, lambda t, u: sine(55, t) * (1 - u), peak=0.30, decay=0.8)
+for n in range(6):
+    add(b, 1.0 + n * 0.08, 0.05, lambda t, u: square(500 - 300 * u, t),
+        peak=0.15, decay=3)
+add(b, 1.45, 0.12, noise, peak=0.15, decay=2)
+write("shutdown.wav", b, 0.50)
 ````
 
 ### 13.2 cyber-sound (tocador com fila)
@@ -5253,21 +5276,33 @@ write("error-interrupt.wav", b, 0.45)
 
 ````bash
 #!/usr/bin/env bash
-# Toca um som do tema Cyberpunk 2077 em segundo plano (ALSA/aplay).
-# Uso: cyber-sound window-open
+# Toca um som do tema Cyberpunk 2077 (ALSA/aplay).
+# Uso: cyber-sound [--wait] window-open
 # A fila (flock) evita "device busy" quando vários eventos disparam juntos.
+# --wait toca em primeiro plano (usado antes de desligar a máquina).
 DIR="${HOME}/.local/share/sounds/cyberpunk"
+wait_mode=0
+[ "${1:-}" = "--wait" ] && { wait_mode=1; shift; }
 f="${DIR}/${1:-}.wav"
 [ -n "${1:-}" ] && [ -r "$f" ] || exit 0
 
-(
-    flock -w 0.5 9 || exit 0
-    aplay -q "$f"
-) 9>/tmp/cyber-sound.lock >/dev/null 2>&1 &
+if [ "$wait_mode" = 1 ]; then
+    (
+        flock -w 2 9 || exit 0
+        aplay -q "$f"
+    ) 9>/tmp/cyber-sound.lock >/dev/null 2>&1
+else
+    (
+        flock -w 0.5 9 || exit 0
+        aplay -q "$f"
+    ) 9>/tmp/cyber-sound.lock >/dev/null 2>&1 &
+fi
 ````
 
 `flock` em `/tmp/cyber-sound.lock` serializa as reproduções para evitar
-`device busy` no ALSA quando vários eventos disparam juntos.
+`device busy` no ALSA quando vários eventos disparam juntos. Com `--wait` o
+som toca em primeiro plano; é o modo usado pelo `cyber-power-widget` antes do
+`systemctl poweroff`, para o som de desligamento terminar antes da sessão cair.
 
 ### 13.3 cyber-window-sounds (sons ao abrir janelas)
 
