@@ -19,6 +19,9 @@ em Night City:
   ciano neon, títulos amarelos e menus escuros.
 - **Fundo de tela** gerado por script Python puro (`cyberpunk2077.png`).
 - **Som de inicialização** sintetizado por script Python (`startup.wav`).
+- **Sons de eventos** sintetizados em Python (`window-open.wav`,
+  `files-open.wav`, `terminal-open.wav`, `error*.wav`), tocados ao abrir
+  janelas e terminais e quando um comando falha.
 - **Menu de aplicativos** próprio (`cyber-menu`) e **widget de desktop**
   (`cyber-widget`) com CPU, RAM, bateria, clima e relógio.
 - **Widget de energia** (`cyber-power-widget`) com botões de **Reiniciar** e
@@ -98,10 +101,20 @@ em Night City:
 │   │   ├── cyber-menu                  # Menu de aplicativos Cyberpunk
 │   │   ├── cyber-menu-sync             # Injeta o menu no Fluxbox
 │   │   ├── cyber-power-widget          # Widget Reiniciar/Desligar
-│   │   └── cyber-widget                # Widget de desktop
+│   │   ├── cyber-widget                # Widget de desktop
+│   │   ├── cyber-sound                 # Toca sons de evento (ALSA/aplay)
+│   │   └── cyber-window-sounds         # Sons ao abrir janelas (xprop)
 │   └── share/sounds/cyberpunk/
 │       ├── startup.wav                 # Som de inicialização
-│       └── make_startup_sound.py       # Gerador do som
+│       ├── make_startup_sound.py       # Gerador do som de inicialização
+│       ├── make_event_sounds.py        # Gerador dos sons de evento
+│       ├── window-open.wav             # Abrir janela comum
+│       ├── files-open.wav              # Abrir gerenciador de arquivos
+│       ├── terminal-open.wav           # Abrir kitty/xterm
+│       ├── error.wav                   # Erro genérico
+│       ├── error-notfound.wav          # Comando não encontrado (127)
+│       ├── error-perm.wav              # Permissão negada (126)
+│       └── error-interrupt.wav         # Ctrl-C (130)
 ├── .themes/materia-cyberpunk-neon/      # Tema GTK
 └── .icons/
     ├── Cyberpunk/                      # Tema de ícones
@@ -586,6 +599,9 @@ command -v nm-applet >/dev/null 2>&1 && nm-applet &
 # Cyberpunk 2077 power widget (reiniciar / desligar)
 ( sleep 3; "${HOME}/.local/bin/cyber-power-widget" >/dev/null 2>&1 ) &
 
+# Cyberpunk 2077: sons de eventos ao abrir janelas
+"${HOME}/.local/bin/cyber-window-sounds" &
+
 # And last but not least we start fluxbox.
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Fluxbox startup script finished"
 
@@ -958,6 +974,8 @@ XTerm*scrollColor: #12121A
 XTerm*highlightColor: #FCEE0A
 XTerm*highlightTextColor: #0A0A0F
 XTerm*visualBell: true
+! Bell do xterm = som de erro do tema Cyberpunk 2077
+XTerm*bellCommand: /home/ronin/.local/bin/cyber-sound error
 XTerm*saveLines: 2000
 XTerm*allowSendEvents: true
 XTerm*sessionMgt: false
@@ -4103,6 +4121,7 @@ Estes itens não são texto e não podem ser embutidos neste documento; ficam no
 |---|---|---|
 | Wallpaper | `~/.fluxbox/backgrounds/cyberpunk2077.png` | Rodar `python3 ~/.fluxbox/backgrounds/make_cyberpunk_wallpaper.py` |
 | Som de startup | `~/.local/share/sounds/cyberpunk/startup.wav` | Rodar `python3 ~/.local/share/sounds/cyberpunk/make_startup_sound.py` |
+| Sons de evento | `~/.local/share/sounds/cyberpunk/{window-open,files-open,terminal-open,error*}.wav` | Rodar `python3 ~/.local/share/sounds/cyberpunk/make_event_sounds.py` |
 | Tema GTK | `~/.themes/materia-cyberpunk-neon/` | Tema Materia Cyberpunk Neon (GTK 2/3/4 + metacity/xfwm4) |
 | Ícones | `~/.icons/Cyberpunk/` | Tema de ícones "Cyberpunk" (Adrien5902) |
 | Cursor | `~/.icons/NEURODANCE-CURSOR/` | Tema NEURODANCE-CURSOR |
@@ -4144,15 +4163,18 @@ sudo systemctl restart xorg
    ```bash
    chmod +x ~/.local/bin/cyber-menu ~/.local/bin/cyber-menu-sync \
             ~/.local/bin/cyber-widget ~/.local/bin/cyber-power-widget \
-            ~/.local/bin/opencode-widget
+            ~/.local/bin/opencode-widget ~/.local/bin/cyber-sound \
+            ~/.local/bin/cyber-window-sounds
    chmod +x ~/.fluxbox/backgrounds/make_cyberpunk_wallpaper.py
    chmod +x ~/.local/share/sounds/cyberpunk/make_startup_sound.py
+   chmod +x ~/.local/share/sounds/cyberpunk/make_event_sounds.py
    chmod +x ~/restaurar-gui.sh
    ```
-3. **Recrie o wallpaper e o som** (caso os binários não estejam disponíveis):
+3. **Recrie o wallpaper e os sons** (caso os binários não estejam disponíveis):
    ```bash
    python3 ~/.fluxbox/backgrounds/make_cyberpunk_wallpaper.py
    python3 ~/.local/share/sounds/cyberpunk/make_startup_sound.py
+   python3 ~/.local/share/sounds/cyberpunk/make_event_sounds.py
    ```
 4. **Garanta os temas externos** em `~/.themes/materia-cyberpunk-neon`,
    `~/.icons/Cyberpunk` e `~/.icons/NEURODANCE-CURSOR`, e as fontes
@@ -5073,6 +5095,253 @@ Pontos de personalização no topo do script:
 | `YELLOW`/`CYAN`/`RED` | paleta 2077 | cores do widget |
 
 Clique com o botão direito no widget abre o menu (Atualizar dados / Sair).
+
+---
+
+## 13. Sons de eventos (janelas, terminais e erros)
+
+Sons curtos sintetizados em Python e tocados pelo ALSA (`aplay`) quando uma
+janela normal é aberta, quando o terminal ou o gerenciador de arquivos abre e
+quando um comando do shell termina com erro. O volume é embutido em cada WAV
+(pico de amplitude), já que o `aplay` não tem controle de volume por execução.
+
+| Arquivo | Evento | Pico |
+|---|---|---|
+| `window-open.wav` | abrir janela comum (`NORMAL`/`DIALOG`) | 0.35 |
+| `files-open.wav` | abrir pcmanfm/nautilus/dolphin/thunar/nemo | 0.35 |
+| `terminal-open.wav` | abrir kitty/xterm/alacritty/wezterm | 0.33 |
+| `error.wav` | erro genérico | 0.60 |
+| `error-notfound.wav` | comando não encontrado (127) | 0.55 |
+| `error-perm.wav` | permissão negada (126) | 0.55 |
+| `error-interrupt.wav` | Ctrl-C (130) | 0.45 |
+
+### 13.1 make_event_sounds.py (gerador dos sons)
+
+**Arquivo:** `~/.local/share/sounds/cyberpunk/make_event_sounds.py`
+
+````python
+#!/usr/bin/env python3
+"""Gera os sons de eventos do tema Cyberpunk 2077 (síntese pura em Python).
+
+Saída: WAV mono, 44.1 kHz, 16-bit, em ~/.local/share/sounds/cyberpunk/:
+  window-open.wav       abrir uma janela comum
+  files-open.wav        abrir o gerenciador de arquivos
+  terminal-open.wav     abrir kitty/xterm
+  error.wav             erro genérico
+  error-notfound.wav    comando não encontrado (exit 127)
+  error-perm.wav        permissão negada (exit 126)
+  error-interrupt.wav   interrupção (Ctrl-C, exit 130)
+
+Uso: python3 make_event_sounds.py
+"""
+import math
+import os
+import random
+import struct
+import wave
+
+SR = 44100
+TAU = 2.0 * math.pi
+random.seed(2077)
+
+
+def buf(dur):
+    return [0.0] * int(SR * dur)
+
+
+def add(b, start, dur, gen, peak=1.0, attack=0.004, decay=5.0):
+    """Mistura uma camada com envelope de ataque rápido e decaimento."""
+    i0 = int(start * SR)
+    n = max(1, int(dur * SR))
+    for k in range(n):
+        i = i0 + k
+        if i >= len(b):
+            break
+        t = k / SR
+        u = k / n
+        env = 1.0
+        if attack:
+            env *= min(1.0, t / attack)
+        if decay:
+            env *= math.exp(-decay * u)
+        b[i] += peak * env * gen(t, u)
+
+
+def sine(f, t):
+    return math.sin(TAU * f * t)
+
+
+def saw(f, t):
+    return 2.0 * ((f * t) % 1.0) - 1.0
+
+
+def square(f, t):
+    return 1.0 if (f * t) % 1.0 < 0.5 else -1.0
+
+
+def noise(t=0.0, u=0.0):
+    return random.uniform(-1.0, 1.0)
+
+
+def write(name, b, peak):
+    m = max(1e-9, max(abs(v) for v in b))
+    g = peak / m
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    with wave.open(out, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(b"".join(
+            struct.pack("<h", int(max(-1.0, min(1.0, v * g)) * 32767)) for v in b
+        ))
+    print(out)
+
+
+# ---------------------------------------------------------------- abertura
+# Janela comum: blip neon ascendente.
+b = buf(0.18)
+add(b, 0.0, 0.18, lambda t, u: sine(880 + 660 * u, t) + 0.25 * saw(1760 + 880 * u, t),
+    peak=0.5, decay=5)
+add(b, 0.0, 0.012, noise, peak=0.2, decay=1)
+write("window-open.wav", b, 0.35)
+
+# Gerenciador de arquivos: sequência de dados em três bipes.
+b = buf(0.26)
+add(b, 0.00, 0.07, lambda t, u: square(660, t), peak=0.35, decay=4)
+add(b, 0.06, 0.08, lambda t, u: square(880, t), peak=0.35, decay=4)
+add(b, 0.13, 0.12, lambda t, u: sine(1320, t) + 0.2 * noise(t), peak=0.30, decay=5)
+write("files-open.wav", b, 0.35)
+
+# Terminal: chirp digital descendente.
+b = buf(0.16)
+add(b, 0.0, 0.16, lambda t, u: square(1200 - 700 * u, t) + 0.2 * noise(t),
+    peak=0.35, decay=6)
+write("terminal-open.wav", b, 0.33)
+
+# ------------------------------------------------------------------ erros
+# Genérico: buzz grave com tremolo e estalo de ruído.
+b = buf(0.42)
+add(b, 0.0, 0.42,
+    lambda t, u: saw(220 - 130 * u, t) * (0.6 + 0.4 * math.sin(TAU * 18 * t)),
+    peak=0.5, decay=3)
+add(b, 0.0, 0.05, noise, peak=0.25, decay=2)
+write("error.wav", b, 0.60)
+
+# Comando não encontrado: duas notas descendentes.
+b = buf(0.34)
+add(b, 0.00, 0.12, lambda t, u: square(440, t), peak=0.4, decay=3)
+add(b, 0.12, 0.20, lambda t, u: square(330 - 60 * u, t), peak=0.4, decay=4)
+write("error-notfound.wav", b, 0.55)
+
+# Permissão negada: buzz duplo e áspero.
+b = buf(0.30)
+for start in (0.0, 0.12):
+    add(b, start, 0.09, lambda t, u: square(180, t) + 0.5 * square(185, t),
+        peak=0.4, decay=2)
+write("error-perm.wav", b, 0.55)
+
+# Interrupção (Ctrl-C): clique grave curto.
+b = buf(0.12)
+add(b, 0.0, 0.12, lambda t, u: sine(320 - 240 * u, t) + 0.3 * noise(t),
+    peak=0.5, decay=7)
+write("error-interrupt.wav", b, 0.45)
+````
+
+### 13.2 cyber-sound (tocador com fila)
+
+**Arquivo:** `~/.local/bin/cyber-sound`
+
+````bash
+#!/usr/bin/env bash
+# Toca um som do tema Cyberpunk 2077 em segundo plano (ALSA/aplay).
+# Uso: cyber-sound window-open
+# A fila (flock) evita "device busy" quando vários eventos disparam juntos.
+DIR="${HOME}/.local/share/sounds/cyberpunk"
+f="${DIR}/${1:-}.wav"
+[ -n "${1:-}" ] && [ -r "$f" ] || exit 0
+
+(
+    flock -w 0.5 9 || exit 0
+    aplay -q "$f"
+) 9>/tmp/cyber-sound.lock >/dev/null 2>&1 &
+````
+
+`flock` em `/tmp/cyber-sound.lock` serializa as reproduções para evitar
+`device busy` no ALSA quando vários eventos disparam juntos.
+
+### 13.3 cyber-window-sounds (sons ao abrir janelas)
+
+**Arquivo:** `~/.local/bin/cyber-window-sounds`
+
+````bash
+#!/usr/bin/env bash
+# Toca sons ao abrir janelas conforme o WM_CLASS (Fluxbox/X11).
+# Iniciado por ~/.fluxbox/startup. Uso: cyber-window-sounds
+set -u
+SND="${HOME}/.local/bin/cyber-sound"
+
+prev=$(xprop -root _NET_CLIENT_LIST 2>/dev/null | sed 's/.*# //')
+
+xprop -root -spy _NET_CLIENT_LIST 2>/dev/null | while IFS= read -r line; do
+    ids="${line#*# }"
+    for id in ${ids//,/ }; do
+        case " ${prev} " in *" ${id} "*) continue ;; esac
+
+        # ignora painéis, desktop, menus e widgets (só janelas normais/diálogos)
+        wtype=$(xprop -id "$id" _NET_WM_WINDOW_TYPE 2>/dev/null)
+        case "$wtype" in
+            *_NET_WM_WINDOW_TYPE_NORMAL*|*_NET_WM_WINDOW_TYPE_DIALOG*) ;;
+            *) continue ;;
+        esac
+
+        cls=$(xprop -id "$id" WM_CLASS 2>/dev/null | sed 's/.*= //' | tr '[:upper:]' '[:lower:]')
+        case "$cls" in
+            *nautilus*|*pcmanfm*|*dolphin*|*thunar*|*nemo*) "${SND}" files-open ;;
+            *kitty*|*xterm*|*alacritty*|*wezterm*)          "${SND}" terminal-open ;;
+            *)                                             "${SND}" window-open ;;
+        esac
+    done
+    prev="$ids"
+done
+````
+
+Observa `_NET_CLIENT_LIST` com `xprop -spy`, ignora painéis/desktop/menus
+(só janelas `NORMAL` ou `DIALOG`) e escolhe o som pelo `WM_CLASS`.
+
+### 13.4 Ganchos
+
+`~/.bashrc` (som de erro por código de saída):
+
+````bash
+# Cyberpunk 2077: som de erro por tipo de falha (exit code)
+_cyber_bell() {
+    local st=$?
+    case $st in
+        0) ;;
+        127) "$HOME/.local/bin/cyber-sound" error-notfound ;;
+        126) "$HOME/.local/bin/cyber-sound" error-perm ;;
+        130) "$HOME/.local/bin/cyber-sound" error-interrupt ;;
+        *)   "$HOME/.local/bin/cyber-sound" error ;;
+    esac
+    return $st
+}
+PROMPT_COMMAND="_cyber_bell; $PROMPT_COMMAND"
+````
+
+`~/.fluxbox/startup` (inicia o watcher de janelas):
+
+````bash
+"${HOME}/.local/bin/cyber-window-sounds" &
+````
+
+`~/.Xresources` (bell do xterm):
+
+````config
+XTerm*bellCommand: /home/ronin/.local/bin/cyber-sound error
+````
+
+O kitty mantém `enable_audio_bell no`; os erros nele são cobertos pelo gancho
+do `.bashrc`.
 
 ---
 
