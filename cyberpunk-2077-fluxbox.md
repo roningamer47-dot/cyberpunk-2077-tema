@@ -26,6 +26,9 @@ em Night City:
   (`cyber-widget`) com CPU, RAM, bateria, clima e relógio.
 - **Widget de energia** (`cyber-power-widget`) com botões de **Reiniciar** e
   **Desligar**, com confirmação estilizada.
+- **Widget de rádio** (`cyber-radio-widget`) com trilhas synthwave originais
+  inspiradas em Night City, player (play/pause/anterior/próxima/parar) e
+  controle de volume, todo no visual Cyberpunk 2077.
 - **Boot animation** (Plymouth) com animações de inicialização, desligamento
   e reinício no estilo Night City.
 - **Terminais** (xterm e kitty) com a paleta de cores do jogo.
@@ -101,6 +104,7 @@ em Night City:
 │   │   ├── cyber-menu                  # Menu de aplicativos Cyberpunk
 │   │   ├── cyber-menu-sync             # Injeta o menu no Fluxbox
 │   │   ├── cyber-power-widget          # Widget Reiniciar/Desligar
+│   │   ├── cyber-radio-widget          # Widget de rádio synthwave
 │   │   ├── cyber-widget                # Widget de desktop
 │   │   ├── cyber-sound                 # Toca sons de evento (ALSA/aplay)
 │   │   └── cyber-window-sounds         # Sons ao abrir janelas (xprop)
@@ -108,6 +112,13 @@ em Night City:
 │       ├── startup.wav                 # Som de inicialização
 │       ├── make_startup_sound.py       # Gerador do som de inicialização
 │       ├── make_event_sounds.py        # Gerador dos sons de evento
+│       ├── radio/                      # Trilhas da rádio (WAV)
+│       │   ├── make_radio_tracks.py    # Gerador das trilhas synthwave
+│       │   ├── track-01-neon-rain.wav
+│       │   ├── track-02-arasaka-chrome.wav
+│       │   ├── track-03-afterlife.wav
+│       │   ├── track-04-blackwall-breach.wav
+│       │   └── track-05-badlands-drive.wav
 │       ├── window-open.wav             # Abrir janela comum
 │       ├── files-open.wav              # Abrir gerenciador de arquivos
 │       ├── terminal-open.wav           # Abrir kitty/xterm
@@ -599,6 +610,9 @@ command -v nm-applet >/dev/null 2>&1 && nm-applet &
 
 # Cyberpunk 2077 power widget (reiniciar / desligar)
 ( sleep 3; "${HOME}/.local/bin/cyber-power-widget" >/dev/null 2>&1 ) &
+
+# Cyberpunk 2077 radio widget (rádio synthwave)
+( sleep 5; "${HOME}/.local/bin/cyber-radio-widget" >/dev/null 2>&1 ) &
 
 # Cyberpunk 2077: sons de eventos ao abrir janelas
 "${HOME}/.local/bin/cyber-window-sounds" &
@@ -5378,6 +5392,1124 @@ XTerm*bellCommand: /home/ronin/.local/bin/cyber-sound error
 O kitty mantém `enable_audio_bell no`; os erros nele são cobertos pelo gancho
 do `.bashrc`.
 
+## 14. Widget de rádio (cyber-radio-widget)
+
+Widget GTK3 fixado na área de trabalho (canto inferior esquerdo, acima do
+painel XFCE), no estilo Cyberpunk 2077: toca uma sequência de trilhas
+synthwave próprias com temática de Night City, com player completo e
+playlist clicável.
+
+- faixas WAV geradas localmente (sem internet e sem dependências externas);
+- play/pause, faixa anterior/próxima, parar e volume (ALSA `amixer`);
+- barra de progresso, tempo decorrido/total e equalizador animado;
+- playlist com as 5 faixas e destaque da faixa atual;
+- clique direito abre menu (reproduzir, avançar, parar, sair);
+- arraste o cabeçalho para mover o widget.
+
+### 14.1 Onde fica
+
+```text
+~/.local/bin/cyber-radio-widget              # script executável (Python 3 + GTK3)
+~/.local/share/sounds/cyberpunk/radio/       # trilhas e gerador
+├── make_radio_tracks.py                    # gerador das trilhas (Python puro)
+├── track-01-neon-rain.wav
+├── track-02-arasaka-chrome.wav
+├── track-03-afterlife.wav
+├── track-04-blackwall-breach.wav
+└── track-05-badlands-drive.wav
+```
+
+Requer `python3-gi` (PyGObject) com GTK 3, `aplay` (alsa-utils), `amixer`
+(alsa-utils) e as fontes Orbitron, Rajdhani e Share Tech Mono (já usadas
+pelos demais widgets Cyberpunk).
+
+### 14.2 Autostart
+
+Linha adicionada em `~/.fluxbox/startup`:
+
+```bash
+( sleep 5; "${HOME}/.local/bin/cyber-radio-widget" >/dev/null 2>&1 ) &
+```
+
+### 14.3 Gerador das trilhas (make_radio_tracks.py)
+
+As trilhas são sintetizadas em Python puro (sem numpy): osciladores,
+envelopes ADSR, filtro passa-baixa de um polo, bateria sintética e
+composição em menor natural. Para regerar tudo:
+
+```bash
+python3 ~/.local/share/sounds/cyberpunk/radio/make_radio_tracks.py
+```
+
+**Arquivo:** `~/.local/share/sounds/cyberpunk/radio/make_radio_tracks.py`
+
+````python
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GERADOR DE TRILHAS :: rádio Cyberpunk 2077 (synthwave em Python puro).
+
+Cria as faixas WAV tocadas pelo widget ~/.local/bin/cyber-radio-widget.
+Sem dependências externas: só math, random, wave e struct.
+
+Arquivo: ~/.local/share/sounds/cyberpunk/radio/make_radio_tracks.py
+Uso:     python3 make_radio_tracks.py
+"""
+
+import math
+import os
+import random
+import struct
+import wave
+
+SR = 22050          # taxa de amostragem
+TAU = 2.0 * math.pi
+OUT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+# --------------------------------------------------------------------- síntese
+def note_hz(midi):
+    """Frequência (Hz) de uma nota MIDI."""
+    return 440.0 * 2.0 ** ((midi - 69) / 12.0)
+
+
+def osc(kind, phase):
+    """Oscilador básico; phase em [0, 1)."""
+    if kind == "sine":
+        return math.sin(TAU * phase)
+    if kind == "saw":
+        return 2.0 * phase - 1.0
+    if kind == "square":
+        return 1.0 if phase < 0.5 else -1.0
+    if kind == "pulse":
+        return 1.0 if phase < 0.25 else -1.0
+    if kind == "triangle":
+        return 4.0 * abs(phase - 0.5) - 1.0
+    return 0.0
+
+
+def add_note(buf, start, dur, hz, amp=0.2, kind="saw", attack=0.01, decay=0.08,
+             sustain=0.6, release=0.12, detune=0.0, cutoff=None):
+    """Soma uma nota (com envelope ADSR e filtro passa-baixa opcional) no buffer."""
+    n = int((dur + release) * SR)
+    start = int(start * SR)
+    if start >= len(buf):
+        return
+    hz2 = hz * 2.0 ** (detune / 1200.0) if detune else 0.0
+    ph1 = ph2 = 0.0
+    lp = 0.0
+    inv = 1.0 / SR
+    for i in range(n):
+        t = i * inv
+        if t < attack:
+            env = t / attack
+        elif t < attack + decay:
+            env = 1.0 - (1.0 - sustain) * (t - attack) / decay
+        elif t < dur:
+            env = sustain
+        else:
+            env = sustain * max(0.0, 1.0 - (t - dur) / release)
+        if env <= 0.0:
+            break
+        s = osc(kind, ph1)
+        ph1 += hz * inv
+        if ph1 >= 1.0:
+            ph1 -= 1.0
+        if detune:
+            s += 0.55 * osc(kind, ph2)
+            ph2 += hz2 * inv
+            if ph2 >= 1.0:
+                ph2 -= 1.0
+        if cutoff:
+            lp += cutoff * (s - lp)
+            s = lp
+        idx = start + i
+        if idx < len(buf):
+            buf[idx] += amp * env * s
+
+
+def add_kick(buf, start, amp=0.9):
+    n = int(0.32 * SR)
+    start = int(start * SR)
+    ph = 0.0
+    for i in range(n):
+        idx = start + i
+        if idx >= len(buf):
+            break
+        t = i / SR
+        env = math.exp(-t * 16.0)
+        freq = 42.0 + 85.0 * math.exp(-t * 28.0)
+        ph += TAU * freq / SR
+        buf[idx] += amp * env * math.sin(ph)
+
+
+def add_snare(buf, start, amp=0.5):
+    n = int(0.22 * SR)
+    start = int(start * SR)
+    rnd = random.Random(start + 7)
+    ph = 0.0
+    prev = 0.0
+    for i in range(n):
+        idx = start + i
+        if idx >= len(buf):
+            break
+        t = i / SR
+        env = math.exp(-t * 22.0)
+        nz = rnd.uniform(-1.0, 1.0)
+        hp = nz - prev * 0.6
+        prev = nz
+        ph += TAU * 185.0 / SR
+        buf[idx] += amp * env * (0.7 * hp + 0.3 * math.sin(ph))
+
+
+def add_hat(buf, start, amp=0.16, open_=False):
+    n = int((0.18 if open_ else 0.05) * SR)
+    start = int(start * SR)
+    rnd = random.Random(start + 31)
+    prev = 0.0
+    for i in range(n):
+        idx = start + i
+        if idx >= len(buf):
+            break
+        t = i / SR
+        env = math.exp(-t * (18.0 if open_ else 55.0))
+        nz = rnd.uniform(-1.0, 1.0)
+        hp = nz - prev
+        prev = nz
+        buf[idx] += amp * env * hp
+
+
+# ------------------------------------------------------------------ composição
+SCALE = [0, 2, 3, 5, 7, 8, 10]  # menor natural
+
+
+def render_track(bpm, root, progression, bars=16, style=0, seed=1, lead=True):
+    """Renderiza uma faixa completa (buffer float em [-1, 1])."""
+    beat = 60.0 / bpm
+    bar = 4.0 * beat
+    total = bars * bar + 2.5
+    buf = [0.0] * int(total * SR)
+    rnd = random.Random(seed)
+
+    for b in range(bars):
+        t0 = b * bar
+        deg, quality = progression[b % len(progression)]
+        chord_root = root + deg
+        third = 3 if quality == "min" else 4
+        tones = [chord_root, chord_root + third, chord_root + 7]
+
+        # pad (acorde sustentado, levemente desafinado)
+        for j, tone in enumerate(tones + [chord_root + 12]):
+            add_note(buf, t0, bar * 0.95, note_hz(tone + 12), 0.055, "saw",
+                     attack=0.35, decay=0.25, sustain=0.75, release=0.7,
+                     detune=8 if j % 2 else -8, cutoff=0.10)
+
+        # baixo (colcheias)
+        for k in range(8):
+            tt = t0 + k * beat / 2.0
+            n = chord_root - 12
+            if k % 4 == 3:
+                n += 7
+            add_note(buf, tt, beat * 0.42, note_hz(n), 0.22, "square",
+                     attack=0.005, decay=0.05, sustain=0.5, release=0.08,
+                     cutoff=0.25)
+
+        # arpejo (semicolcheias)
+        pat = [0, 1, 2, 1, 0, 2, 1, 2, 0, 1, 2, 1, 2, 0, 1, 2]
+        for k in range(16):
+            tt = t0 + k * beat / 4.0
+            tone = tones[pat[k] % len(tones)] + 12
+            if k % 8 == 7:
+                tone += 12
+            add_note(buf, tt, beat * 0.22, note_hz(tone), 0.10, "saw",
+                     attack=0.003, decay=0.04, sustain=0.35, release=0.06,
+                     cutoff=0.45)
+
+        # bateria
+        for k in range(4):
+            if style == 0 and k in (0, 2):
+                add_kick(buf, t0 + k * beat, 0.85)
+            elif style == 1:
+                add_kick(buf, t0 + k * beat, 0.80)
+            elif style == 2 and k in (0, 2, 3):
+                add_kick(buf, t0 + k * beat, 0.80)
+        add_snare(buf, t0 + beat, 0.50)
+        add_snare(buf, t0 + 3 * beat, 0.50)
+        for k in range(8):
+            add_hat(buf, t0 + k * beat / 2.0, 0.16 if k % 2 else 0.10,
+                    open_=(k == 7))
+        if b % 8 == 7:  # viradinha
+            for k in range(4):
+                add_snare(buf, t0 + 3 * beat + k * beat / 4.0, 0.22 + 0.09 * k)
+
+        # lead na segunda metade
+        if lead and b >= bars // 2 and b % 2 == 0:
+            motif = [0, 7, 5, 3]
+            for k, sd in enumerate(motif):
+                tt = t0 + k * beat
+                add_note(buf, tt, beat * 0.8, note_hz(root + 12 + SCALE[sd % 7]),
+                         0.11, "triangle", attack=0.02, decay=0.12,
+                         sustain=0.55, release=0.25, cutoff=0.5)
+
+        # brilho aleatório estilo neon
+        if rnd.random() < 0.35:
+            tt = t0 + rnd.choice([0, 1, 2, 3]) * beat + beat / 2.0
+            add_note(buf, tt, 0.08, note_hz(root + 24 + rnd.choice(SCALE)),
+                     0.05, "sine", attack=0.002, decay=0.05, sustain=0.2,
+                     release=0.1)
+
+    return buf
+
+
+def finalize(buf, fade_in=0.4, fade_out=1.8):
+    """Normaliza, aplica fade e converte para PCM 16 bits."""
+    peak = max(1e-9, max(abs(v) for v in buf))
+    gain = 0.85 / peak
+    n = len(buf)
+    fi = int(fade_in * SR)
+    fo = int(fade_out * SR)
+    pcm = bytearray()
+    for i, v in enumerate(buf):
+        s = v * gain
+        if i < fi:
+            s *= i / fi
+        if i > n - fo:
+            s *= max(0.0, (n - i) / fo)
+        s = max(-1.0, min(1.0, s))
+        pcm += struct.pack("<h", int(s * 32767))
+    return bytes(pcm)
+
+
+def write_wav(path, pcm):
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(pcm)
+
+
+# --------------------------------------------------------------------- faixas
+TRACKS = [
+    # (arquivo, bpm, root, progressão, barras, estilo, seed, lead)
+    ("track-01-neon-rain.wav", 100, 57,  # A menor
+     [(0, "min"), (8, "maj"), (3, "maj"), (10, "maj")], 16, 0, 11, True),
+    ("track-02-arasaka-chrome.wav", 118, 52,  # E menor
+     [(0, "min"), (10, "maj"), (8, "maj"), (7, "maj")], 16, 1, 22, True),
+    ("track-03-afterlife.wav", 90, 50,  # D menor
+     [(0, "min"), (5, "min"), (8, "maj"), (7, "maj")], 16, 2, 33, True),
+    ("track-04-blackwall-breach.wav", 128, 54,  # F# menor
+     [(0, "min"), (1, "maj"), (0, "min"), (8, "maj")], 16, 1, 44, True),
+    ("track-05-badlands-drive.wav", 110, 48,  # C menor
+     [(0, "min"), (8, "maj"), (10, "maj"), (5, "min")], 16, 0, 55, True),
+]
+
+
+def main():
+    os.makedirs(OUT_DIR, exist_ok=True)
+    for name, bpm, root, prog, bars, style, seed, lead in TRACKS:
+        print(f"[radio] gerando {name} ({bpm} BPM)...", flush=True)
+        buf = render_track(bpm, root, prog, bars=bars, style=style,
+                           seed=seed, lead=lead)
+        pcm = finalize(buf)
+        path = os.path.join(OUT_DIR, name)
+        write_wav(path, pcm)
+        secs = len(pcm) / 2 / SR
+        print(f"[radio]   ok: {path} ({secs:.1f}s, {len(pcm) / 1048576:.1f} MB)")
+    print("[radio] trilhas prontas.")
+
+
+if __name__ == "__main__":
+    main()
+````
+
+### 14.4 Script completo (cyber-radio-widget)
+
+**Arquivo:** `~/.local/bin/cyber-radio-widget`
+
+````python
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Cyberpunk 2077 :: widget de rádio para Fluxbox/X11.
+Player de trilhas synthwave (WAV) com tema Night City: amarelo #fcee0a,
+ciano #00f0ff, magenta #ff2a6d e vermelho #ff003c.
+
+Arquivo: ~/.local/bin/cyber-radio-widget
+Autostart: ~/.fluxbox/startup
+Trilhas: ~/.local/share/sounds/cyberpunk/radio/
+"""
+
+import fcntl
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import wave
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+# ---------------------------------------------------------------- configuração
+APP_ID = "cyber-radio-widget"
+LOCK_FILE = f"/tmp/{APP_ID}-{os.getuid()}.lock"
+
+RADIO_DIR = os.path.expanduser("~/.local/share/sounds/cyberpunk/radio")
+
+MARGIN_X = 24        # distância da borda esquerda
+MARGIN_BOTTOM = 90   # acima do painel XFCE
+
+TRACKS = [
+    ("NEON RAIN", "WATSON // SYNTHWAVE", "track-01-neon-rain.wav"),
+    ("ARASAKA CHROME", "CITY CENTER // INDUSTRIAL", "track-02-arasaka-chrome.wav"),
+    ("AFTERLIFE", "THE GLEN // DARK SYNTH", "track-03-afterlife.wav"),
+    ("BLACKWALL BREACH", "NET // CYBERPUNK", "track-04-blackwall-breach.wav"),
+    ("BADLANDS DRIVE", "NOMAD // OUTRUN", "track-05-badlands-drive.wav"),
+]
+
+# Paleta Cyberpunk 2077
+YELLOW = "#fcee0a"
+CYAN = "#00f0ff"
+RED = "#ff003c"
+MAGENTA = "#ff2a6d"
+GREEN = "#00ff9f"
+DIM = "#5a6270"
+TEXT = "#c8d0dc"
+
+CSS = """
+window { background-color: transparent; }
+
+.panel {
+    background-color: rgba(5, 7, 10, 0.94);
+    border: 2px solid #fcee0a;
+    border-left: 5px solid #ff003c;
+}
+
+.header {
+    background-color: #fcee0a;
+    padding: 5px 10px 5px 8px;
+}
+.header .title {
+    color: #05070a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 13px;
+}
+.header .badge {
+    background-color: #05070a;
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 10px;
+    padding: 1px 7px;
+}
+
+.subheader {
+    background-color: #0d1117;
+    border-bottom: 1px solid #1f2530;
+    padding: 3px 10px;
+}
+.subheader .tag {
+    color: #00f0ff;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+.subheader .clock {
+    color: #fcee0a;
+    font-family: "Share Tech Mono";
+    font-size: 10px;
+}
+
+.body { padding: 8px 10px 6px 10px; }
+
+.section-title {
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: bold;
+    font-size: 9px;
+}
+.section-num {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+
+.track-title {
+    color: #fcee0a;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 17px;
+}
+.track-sub {
+    color: #00f0ff;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+
+.eq {
+    color: #00f0ff;
+    font-family: "Share Tech Mono";
+    font-size: 12px;
+}
+.eq.off { color: #2a3140; }
+
+.time {
+    color: #8a93a3;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+
+progressbar trough {
+    min-height: 6px;
+    border-radius: 0;
+    background-color: #10151c;
+    border: 1px solid #232a35;
+}
+progressbar progress {
+    border-radius: 0;
+    background-color: #00f0ff;
+}
+progressbar.paused progress { background-color: #fcee0a; }
+
+button.ctrl {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid #2a3140;
+    border-radius: 0;
+    box-shadow: none;
+    color: #00f0ff;
+    font-family: "Orbitron";
+    font-weight: 900;
+    font-size: 12px;
+    padding: 3px 9px;
+}
+button.ctrl:hover {
+    border-color: #fcee0a;
+    color: #fcee0a;
+    background-color: rgba(252, 238, 10, 0.08);
+}
+button.ctrl.play {
+    background-color: #fcee0a;
+    border-color: #fcee0a;
+    color: #05070a;
+}
+button.ctrl.play:hover { background-color: #fff36b; }
+
+.vol-label {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 8px;
+}
+
+scale trough {
+    min-height: 4px;
+    background-color: #10151c;
+    border: 1px solid #232a35;
+}
+scale highlight { background-color: #fcee0a; }
+scale slider {
+    min-width: 7px;
+    min-height: 13px;
+    background-color: #00f0ff;
+    border: none;
+    border-radius: 0;
+}
+
+.divider { margin: 6px 0 3px 0; }
+.line-accent { background-color: #fcee0a; min-height: 2px; }
+.line-dim { background-color: #232a35; min-height: 2px; }
+
+list, list row { background-color: transparent; }
+list row {
+    padding: 2px 4px;
+    border-left: 2px solid transparent;
+}
+list row:hover { background-color: rgba(0, 240, 255, 0.07); }
+list row.active {
+    background-color: rgba(252, 238, 10, 0.10);
+    border-left: 3px solid #fcee0a;
+}
+.pl-num {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 8px;
+}
+.pl-title {
+    color: #c8d0dc;
+    font-family: "Rajdhani";
+    font-weight: 600;
+    font-size: 11px;
+}
+list row.active .pl-title { color: #fcee0a; }
+.pl-dur {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 8px;
+}
+
+.footer {
+    background-color: #0d1117;
+    border-top: 1px solid #1f2530;
+    padding: 4px 10px 5px 10px;
+}
+.footer .left {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+.footer .left.on { color: #00ff9f; }
+.footer .right {
+    color: #5a6270;
+    font-family: "Share Tech Mono";
+    font-size: 9px;
+}
+
+menu {
+    background-color: #0d1117;
+    border: 1px solid #00f0ff;
+}
+menu menuitem {
+    color: #c8d0dc;
+    font-family: "Rajdhani";
+    font-size: 11px;
+}
+menu menuitem:hover { background-color: #fcee0a; color: #05070a; }
+"""
+
+
+# ------------------------------------------------------------------- utilidades
+def mmss(seconds):
+    seconds = int(max(0, seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def wav_duration(path):
+    try:
+        with wave.open(path, "rb") as wf:
+            return wf.getnframes() / float(wf.getframerate() or 1)
+    except (OSError, wave.Error, ZeroDivisionError):
+        return 0.0
+
+
+def master_volume():
+    try:
+        out = subprocess.run(["amixer", "get", "Master"], capture_output=True,
+                             text=True, check=False).stdout
+        found = re.findall(r"\[(\d+)%\]", out)
+        if found:
+            return int(found[-1])
+    except OSError:
+        pass
+    return 50
+
+
+def set_master_volume(pct):
+    try:
+        subprocess.run(["amixer", "-q", "sset", "Master", f"{int(pct)}%"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=False)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------- player
+class RadioPlayer:
+    """Toca WAV via aplay em streaming, com pausa, avanço e progresso."""
+
+    def __init__(self):
+        self.index = 0
+        self.playing = False
+        self.paused = False
+        self.position = 0.0
+        self.duration = 0.0
+        self._proc = None
+        self._thread = None
+        self._stop = False
+        self._resume = threading.Event()
+        self._resume.set()
+        self._on_end = None
+
+    def set_on_end(self, callback):
+        self._on_end = callback
+
+    @staticmethod
+    def path(index):
+        return os.path.join(RADIO_DIR, TRACKS[index % len(TRACKS)][2])
+
+    def play(self, index=None):
+        self.stop()
+        if index is not None:
+            self.index = index % len(TRACKS)
+        path = self.path(self.index)
+        try:
+            with wave.open(path, "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                frames = wf.getnframes()
+        except (OSError, wave.Error):
+            return False
+        if sw != 2:
+            return False
+        self.duration = frames / float(sr or 1)
+        self.position = 0.0
+        self.playing = True
+        self.paused = False
+        self._stop = False
+        self._resume.set()
+        cmd = ["aplay", "-q", "-t", "raw", "-f", "S16_LE",
+               "-r", str(sr), "-c", str(ch), "-"]
+        try:
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+        except OSError:
+            self.playing = False
+            return False
+        self._thread = threading.Thread(target=self._feed, args=(path, sr, ch, sw),
+                                        daemon=True)
+        self._thread.start()
+        return True
+
+    def _feed(self, path, sr, ch, sw):
+        chunk = 1024
+        chunk_dur = chunk / float(sr)
+        next_time = time.monotonic()
+        played = 0
+        with wave.open(path, "rb") as wf:
+            while not self._stop:
+                if self.paused:
+                    self._resume.wait()
+                    if self._stop:
+                        break
+                    next_time = time.monotonic()
+                data = wf.readframes(chunk)
+                if not data:
+                    break
+                try:
+                    self._proc.stdin.write(data)
+                except (BrokenPipeError, ValueError, AttributeError):
+                    break
+                played += chunk
+                self.position = played / float(sr)
+                next_time += chunk_dur
+                delay = next_time - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                else:
+                    next_time = time.monotonic()
+        try:
+            self._proc.stdin.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            self._proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not self._stop:
+            self.playing = False
+            if self._on_end:
+                GLib.idle_add(self._on_end)
+
+    def toggle_pause(self):
+        if not self.playing:
+            self.play()
+            return
+        self.paused = not self.paused
+        if self.paused:
+            self._resume.clear()
+        else:
+            self._resume.set()
+
+    def stop(self):
+        self._stop = True
+        self._resume.set()
+        proc = self._proc
+        if proc:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        thread = self._thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+        self._proc = None
+        self._thread = None
+        self.playing = False
+        self.paused = False
+        self.position = 0.0
+
+    def next(self):
+        self.play(self.index + 1)
+
+    def prev(self):
+        self.play(self.index - 1)
+
+
+# --------------------------------------------------------------------- widget
+class CyberRadio:
+    def __init__(self):
+        self.player = RadioPlayer()
+        self.player.set_on_end(self._auto_next)
+        self._eq_phase = 0.0
+        self._loading_volume = True
+
+        self.win = Gtk.Window(title="Night City Radio")
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_skip_taskbar_hint(True)
+        self.win.set_skip_pager_hint(True)
+        self.win.set_keep_below(True)
+        self.win.set_accept_focus(False)
+        self.win.stick()
+        try:
+            self.win.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+        except Exception:  # noqa: BLE001
+            pass
+
+        self.win.connect("destroy", Gtk.main_quit)
+        self.win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.win.connect("button-press-event", self._on_click)
+
+        self._load_css()
+        self._build()
+        self._build_menu()
+        self._refresh()
+
+        GLib.timeout_add_seconds(1, self._tick_clock)
+        GLib.timeout_add(500, self._tick_progress)
+        GLib.timeout_add(140, self._animate_eq)
+
+    # ---------------------------------------------------------------- aparência
+    def _load_css(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode("utf-8"))
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def _label(self, text="", cls=None):
+        lbl = Gtk.Label(label=text)
+        lbl.set_xalign(0)
+        if cls:
+            lbl.get_style_context().add_class(cls)
+        return lbl
+
+    def _build(self):
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel.get_style_context().add_class("panel")
+
+        # Cabeçalho amarelo (arrasta a janela)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header.get_style_context().add_class("header")
+        header.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        header.connect("button-press-event", self._on_header_press)
+        title = self._label("▚ NIGHT CITY RADIO", "title")
+        title.set_hexpand(True)
+        header.pack_start(title, True, True, 0)
+        header.pack_end(self._label("FM 2077", "badge"), False, False, 0)
+        panel.pack_start(header, False, False, 0)
+
+        # Subcabeçalho
+        sub = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sub.get_style_context().add_class("subheader")
+        tag = self._label("SIGNAL // NIGHT CITY", "tag")
+        tag.set_hexpand(True)
+        self.lbl_clock = self._label("--:--:--", "clock")
+        sub.pack_start(tag, True, True, 0)
+        sub.pack_end(self.lbl_clock, False, False, 0)
+        panel.pack_start(sub, False, False, 0)
+
+        # Corpo
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        body.get_style_context().add_class("body")
+
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        st = self._label("NOW PLAYING", "section-title")
+        st.set_hexpand(True)
+        self.lbl_num = self._label("01/05", "section-num")
+        head.pack_start(st, True, True, 0)
+        head.pack_end(self.lbl_num, False, False, 0)
+        body.pack_start(head, False, False, 0)
+
+        self.lbl_title = self._label("--", "track-title")
+        body.pack_start(self.lbl_title, False, False, 0)
+        self.lbl_sub = self._label("--", "track-sub")
+        body.pack_start(self.lbl_sub, False, False, 0)
+
+        eqrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.lbl_eq = self._label("▁▁▁▁▁▁▁▁▁▁", "eq off")
+        self.lbl_eq.set_hexpand(True)
+        self.lbl_time = self._label("00:00 / 00:00", "time")
+        eqrow.pack_start(self.lbl_eq, True, True, 0)
+        eqrow.pack_end(self.lbl_time, False, False, 0)
+        body.pack_start(eqrow, False, False, 0)
+
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_show_text(False)
+        body.pack_start(self.bar, False, False, 0)
+
+        # Controles
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.btn_prev = self._ctrl("◀◀", self._on_prev, "Anterior")
+        self.btn_play = self._ctrl("▶", self._on_play, "Reproduzir / pausar", "play")
+        self.btn_next = self._ctrl("▶▶", self._on_next, "Próxima")
+        self.btn_stop = self._ctrl("■", self._on_stop, "Parar")
+        for btn in (self.btn_prev, self.btn_play, self.btn_next, self.btn_stop):
+            controls.pack_start(btn, False, False, 0)
+
+        volbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        volbox.pack_start(self._label("VOL", "vol-label"), False, False, 0)
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.scale.set_size_request(78, -1)
+        self.scale.set_draw_value(False)
+        self.scale.set_value(master_volume())
+        self.scale.connect("value-changed", self._on_volume)
+        volbox.pack_start(self.scale, True, True, 0)
+        controls.pack_end(volbox, False, False, 0)
+        body.pack_start(controls, False, False, 0)
+        self._loading_volume = False
+
+        # Divisor
+        divider = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        divider.get_style_context().add_class("divider")
+        accent = Gtk.Box()
+        accent.get_style_context().add_class("line-accent")
+        accent.set_size_request(42, 2)
+        rest = Gtk.Box()
+        rest.get_style_context().add_class("line-dim")
+        rest.set_hexpand(True)
+        divider.pack_start(accent, False, False, 0)
+        divider.pack_start(rest, True, True, 0)
+        body.pack_start(divider, False, False, 0)
+
+        # Playlist
+        phead = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        pt = self._label("PLAYLIST", "section-title")
+        pt.set_hexpand(True)
+        phead.pack_start(pt, True, True, 0)
+        phead.pack_end(self._label("5 TRACKS", "section-num"), False, False, 0)
+        body.pack_start(phead, False, False, 0)
+
+        self.listbox = Gtk.ListBox()
+        self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.listbox.connect("row-activated", self._on_row)
+        self.rows = []
+        for i, (name, sub_, filename) in enumerate(TRACKS):
+            row = Gtk.ListBoxRow()
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            num = self._label(f"{i + 1:02d}", "pl-num")
+            ttl = self._label(name, "pl-title")
+            ttl.set_hexpand(True)
+            dur = self._label(mmss(wav_duration(os.path.join(RADIO_DIR, filename))), "pl-dur")
+            box.pack_start(num, False, False, 0)
+            box.pack_start(ttl, True, True, 0)
+            box.pack_end(dur, False, False, 0)
+            row.add(box)
+            self.listbox.add(row)
+            self.rows.append(row)
+        body.pack_start(self.listbox, False, False, 0)
+
+        panel.pack_start(body, False, False, 0)
+
+        # Rodapé
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer.get_style_context().add_class("footer")
+        self.lbl_status = self._label("◌ STANDBY", "left")
+        self.lbl_status.set_hexpand(True)
+        footer.pack_start(self.lbl_status, True, True, 0)
+        footer.pack_end(self._label("aplay // X11", "right"), False, False, 0)
+        panel.pack_start(footer, False, False, 0)
+
+        self.win.add(panel)
+
+    def _ctrl(self, text, handler, tip, cls=None):
+        btn = Gtk.Button(label=text)
+        btn.set_relief(Gtk.ReliefStyle.NONE)
+        btn.get_style_context().add_class("ctrl")
+        if cls:
+            btn.get_style_context().add_class(cls)
+        btn.set_tooltip_text(tip)
+        btn.connect("clicked", handler)
+        return btn
+
+    def _build_menu(self):
+        self.menu = Gtk.Menu()
+        for label, handler in (
+            ("Reproduzir / pausar", lambda *_: self._on_play(None)),
+            ("Próxima faixa", lambda *_: self._on_next(None)),
+            ("Faixa anterior", lambda *_: self._on_prev(None)),
+            ("Parar", lambda *_: self._on_stop(None)),
+        ):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", handler)
+            self.menu.append(item)
+        self.menu.append(Gtk.SeparatorMenuItem())
+        quit_item = Gtk.MenuItem(label="Sair")
+        quit_item.connect("activate", lambda *_: Gtk.main_quit())
+        self.menu.append(quit_item)
+        self.menu.show_all()
+
+    def _on_click(self, _widget, event):
+        if event.button == 3:
+            self.menu.popup_at_pointer(event)
+        return False
+
+    def _on_header_press(self, _widget, event):
+        if event.button == 1:
+            try:
+                self.win.begin_move_drag(event.button, int(event.x_root),
+                                         int(event.y_root), event.time)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+    # ------------------------------------------------------------------ ações
+    def _on_play(self, _btn):
+        self.player.toggle_pause()
+        self._refresh()
+
+    def _on_next(self, _btn):
+        self.player.next()
+        self._refresh()
+
+    def _on_prev(self, _btn):
+        self.player.prev()
+        self._refresh()
+
+    def _on_stop(self, _btn):
+        self.player.stop()
+        self._refresh()
+
+    def _on_row(self, _listbox, row):
+        index = self.rows.index(row) if row in self.rows else 0
+        self.player.play(index)
+        self._refresh()
+
+    def _on_volume(self, scale):
+        if self._loading_volume:
+            return
+        set_master_volume(scale.get_value())
+
+    def _auto_next(self):
+        self.player.play(self.player.index + 1)
+        self._refresh()
+        return False
+
+    # ------------------------------------------------------------------- dados
+    def _refresh(self):
+        p = self.player
+        name, sub_, filename = TRACKS[p.index]
+        self.lbl_title.set_text(name)
+        self.lbl_sub.set_text(sub_)
+        self.lbl_num.set_text(f"{p.index + 1:02d}/{len(TRACKS):02d}")
+        self.lbl_time.set_text(f"{mmss(p.position)} / {mmss(p.duration or wav_duration(RadioPlayer.path(p.index)))}")
+        self.btn_play.set_label("▮▮" if p.paused else "▶")
+
+        ctx = self.btn_play.get_style_context()
+        if p.playing and not p.paused:
+            self.lbl_status.set_text("● ON AIR")
+            ctx.add_class("play")
+        elif p.paused:
+            self.lbl_status.set_text("▮▮ PAUSED")
+            ctx.remove_class("play")
+        else:
+            self.lbl_status.set_text("◌ STANDBY")
+            ctx.add_class("play")
+        self.lbl_status.get_style_context().remove_class("on")
+        if p.playing and not p.paused:
+            self.lbl_status.get_style_context().add_class("on")
+
+        for i, row in enumerate(self.rows):
+            rctx = row.get_style_context()
+            if i == p.index:
+                rctx.add_class("active")
+            else:
+                rctx.remove_class("active")
+
+        self.bar.get_style_context().remove_class("paused")
+        if p.paused:
+            self.bar.get_style_context().add_class("paused")
+        self.lbl_eq.get_style_context().remove_class("off")
+        if not p.playing or p.paused:
+            self.lbl_eq.get_style_context().add_class("off")
+
+    def _tick_clock(self):
+        self.lbl_clock.set_text(time.strftime("%H:%M:%S"))
+        return True
+
+    def _tick_progress(self):
+        p = self.player
+        if p.playing:
+            dur = p.duration or 1.0
+            self.bar.set_fraction(min(1.0, p.position / dur))
+            self.lbl_time.set_text(f"{mmss(p.position)} / {mmss(dur)}")
+        return True
+
+    def _animate_eq(self):
+        p = self.player
+        if p.playing and not p.paused:
+            self._eq_phase += 0.22
+            chars = "▁▂▃▄▅▆▇█"
+            bars = []
+            for i in range(10):
+                v = (1.0 + 3.6 * (0.5 + 0.5 * math.sin(self._eq_phase + i * 0.9)))
+                bars.append(chars[min(7, int(v))])
+            self.lbl_eq.set_text("".join(bars))
+        else:
+            self.lbl_eq.set_text("▁▁▁▁▁▁▁▁▁▁")
+        return True
+
+    # -------------------------------------------------------------- posição
+    def _place(self):
+        screen = self.win.get_screen()
+        geo = screen.get_monitor_geometry(screen.get_primary_monitor())
+        w, h = self.win.get_size()
+        self.win.move(geo.x + MARGIN_X, geo.y + geo.height - h - MARGIN_BOTTOM)
+        return False
+
+    def run(self):
+        self.win.show_all()
+        GLib.idle_add(self._place)
+        Gtk.main()
+
+
+def main():
+    lock = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0  # já existe uma instância rodando
+    app = CyberRadio()
+    app.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+````
+
+### 14.5 Usar e personalizar
+
+- Botões: `◀◀` anterior, `▶`/`▮▮` play/pause, `▶▶` próxima, `■` parar.
+- Clique em uma faixa da playlist para tocá-la.
+- O volume da rádio usa o canal ALSA `Master` (o mesmo do volumeicon).
+- Para adicionar músicas, coloque o WAV em
+  `~/.local/share/sounds/cyberpunk/radio/` e acrescente a entrada em `TRACKS`
+  no início de `cyber-radio-widget` (título, subtítulo e arquivo).
+- A rádio inicia em **STANDBY**: ela só toca depois de clicar em `▶`.
+
 ---
 
 *Fim do documento.*
+
