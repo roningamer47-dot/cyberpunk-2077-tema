@@ -21,7 +21,7 @@ em Night City:
 - **Som de inicialização** sintetizado por script Python (`startup.wav`).
 - **Sons de eventos** sintetizados em Python (`window-open.wav`,
   `files-open.wav`, `terminal-open.wav`, `shutdown.wav`, `error*.wav`), tocados
-  ao abrir janelas e terminais, ao desligar a máquina e quando um comando falha.
+  ao abrir janelas e terminais, ao desligar/reiniciar e quando um comando falha.
 - **Menu de aplicativos** próprio (`cyber-menu`) e **widget de desktop**
   (`cyber-widget`) com CPU, RAM, bateria, clima e relógio.
 - **Widget de energia** (`cyber-power-widget`) com botões de **Reiniciar** e
@@ -111,7 +111,7 @@ em Night City:
 │       ├── window-open.wav             # Abrir janela comum
 │       ├── files-open.wav              # Abrir gerenciador de arquivos
 │       ├── terminal-open.wav           # Abrir kitty/xterm
-│       ├── shutdown.wav                # Desligar o computador
+│       ├── shutdown.wav                # Desligar ou reiniciar
 │       ├── error.wav                   # Erro genérico
 │       ├── error-notfound.wav          # Comando não encontrado (127)
 │       ├── error-perm.wav              # Permissão negada (126)
@@ -3186,7 +3186,7 @@ class CyberPowerWidget:
         ConfirmDialog(
             "REINICIAR O SISTEMA?",
             "A sessão será encerrada e a máquina irá reiniciar.",
-            lambda: self._execute(REBOOT_CMD),
+            lambda: self._execute(REBOOT_CMD, "shutdown"),
         )
 
     def _on_shutdown(self, *_):
@@ -3197,7 +3197,7 @@ class CyberPowerWidget:
         )
 
     def _execute(self, cmd, sound=None):
-        # Toca o som do tema antes de desligar (síncrono: some junto com a sessão).
+        # Toca o som do tema antes de desligar/reiniciar (síncrono: some com a sessão).
         if sound:
             try:
                 subprocess.run([SOUND_CMD, "--wait", sound], timeout=5)
@@ -5118,7 +5118,7 @@ quando um comando do shell termina com erro. O volume é embutido em cada WAV
 | `window-open.wav` | abrir janela comum (`NORMAL`/`DIALOG`) | 0.35 |
 | `files-open.wav` | abrir pcmanfm/nautilus/dolphin/thunar/nemo | 0.35 |
 | `terminal-open.wav` | abrir kitty/xterm/alacritty/wezterm | 0.33 |
-| `shutdown.wav` | desligar o computador (widget de energia) | 0.50 |
+| `shutdown.wav` | desligar ou reiniciar (widget de energia) | 0.50 |
 | `error.wav` | erro genérico | 0.60 |
 | `error-notfound.wav` | comando não encontrado (127) | 0.55 |
 | `error-perm.wav` | permissão negada (126) | 0.55 |
@@ -5136,7 +5136,7 @@ Saída: WAV mono, 44.1 kHz, 16-bit, em ~/.local/share/sounds/cyberpunk/:
   window-open.wav       abrir uma janela comum
   files-open.wav        abrir o gerenciador de arquivos
   terminal-open.wav     abrir kitty/xterm
-  shutdown.wav          desligar o computador
+  shutdown.wav          desligar ou reiniciar o computador
   error.wav             erro genérico
   error-notfound.wav    comando não encontrado (exit 127)
   error-perm.wav        permissão negada (exit 126)
@@ -5302,7 +5302,7 @@ fi
 `flock` em `/tmp/cyber-sound.lock` serializa as reproduções para evitar
 `device busy` no ALSA quando vários eventos disparam juntos. Com `--wait` o
 som toca em primeiro plano; é o modo usado pelo `cyber-power-widget` antes do
-`systemctl poweroff`, para o som de desligamento terminar antes da sessão cair.
+`systemctl poweroff`/`reboot`, para o som terminar antes da sessão cair.
 
 ### 13.3 cyber-window-sounds (sons ao abrir janelas)
 
